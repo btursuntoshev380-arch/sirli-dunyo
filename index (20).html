@@ -1,0 +1,999 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>SIRLI DUNYO</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0e1722;font-family:system-ui,-apple-system,Arial,sans-serif;color:#fff;touch-action:none}
+#game{position:fixed;inset:0}
+canvas{display:block}
+#hud{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;gap:8px;z-index:3}
+.panel{background:rgba(16,32,48,.78);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:8px 12px;box-shadow:0 6px 20px rgba(0,0,0,.35);font-weight:700;text-shadow:0 1px 2px rgba(0,0,0,.7)}
+.small{font-size:11.5px;opacity:.88;letter-spacing:.2px}
+#message{position:fixed;top:76px;left:50%;transform:translateX(-50%);background:rgba(16,32,48,.88);border:1px solid rgba(255,255,255,.28);border-radius:12px;padding:10px 16px;text-align:center;font-weight:700;max-width:90%;display:none;z-index:3;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+#controls{display:none}
+#gestureHint{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);padding:7px 12px;border-radius:11px;background:rgba(14,28,42,.72);border:1px solid rgba(255,255,255,.24);color:#eef6ff;font-size:11px;text-align:center;pointer-events:none;max-width:94%;text-shadow:0 1px 2px rgba(0,0,0,.85);z-index:3}
+#start{position:fixed;inset:0;background:linear-gradient(rgba(12,26,40,.68),rgba(6,14,24,.92));display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;z-index:4}
+#start .card{max-width:440px;background:rgba(18,38,58,.92);border:1px solid rgba(255,255,255,.26);border-radius:22px;padding:26px;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+h1{font-size:clamp(34px,9vw,56px);line-height:1;margin:0 0 10px;color:#ffd966;text-shadow:0 3px #8d4e1e}
+#start p{line-height:1.55;color:#dcebfa}
+#play{border:0;border-radius:14px;padding:14px 28px;background:#f4b43a;color:#2c1908;font-size:18px;font-weight:900;box-shadow:0 4px #8d4e1e;cursor:pointer}
+#help{font-size:12px;color:#bdd6ec;margin-top:14px;line-height:1.45}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud">
+  <div class="panel">
+    <div>SIRLI DUNYO</div>
+    <div class="small" id="levelName">1-BOSQICH · TABIIY O‘RMON</div>
+  </div>
+  <div class="panel">
+    🪙 <span id="coins">0</span> / 5 · <span id="progress">0%</span>
+  </div>
+</div>
+<div id="message"></div>
+<div id="controls"></div>
+<div id="gestureHint">CHAP TOMON: yurish · O‘NG TOMON: kamerani burish · O‘NGGA yuqoriga surish: sakrash · ikki marta bosish: hujum</div>
+<div id="start">
+  <div class="card">
+    <h1>SIRLI DUNYO</h1>
+    <p>Qalin o‘rmon so‘qmog‘i bo‘ylab harakatlaning, 5 ta oltin tangani yig‘ing, raqiblarni yengib, qadimiy darvozaga yetib boring.</p>
+    <button id="play">O‘YINNI BOSHLASH ▶</button>
+    <div id="help">Telefon: chap tomonni surib yuring, o‘ng tomonni surib kamerani buring. O‘ng tomonga yuqoriga surish — sakrash, ikki marta bosish — hujum.</div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+(()=>{
+const root=document.getElementById('game');
+let scene,camera,renderer,player,clock,started=false,won=false;
+let keys={left:false,right:false,run:false,jump:false,attack:false};
+let moveX=0,moveY=0,cameraYaw=0,cameraPitch=.24,lastTap=0,attackAnim=0;
+const activePointers=new Map();
+let coins=[],obstacles=[],enemies=[],gate,foliageList=[];
+let coinCount=0,vy=0,onGround=true,attackCooldown=0;
+const el=id=>document.getElementById(id);
+
+function mat(color,rough=.85,metal=0,extra={}){
+  return new THREE.MeshStandardMaterial(Object.assign({color,roughness:rough,metalness:metal},extra));
+}
+
+function createForestFloorTexture(){
+  const c=document.createElement('canvas');
+  c.width=512;c.height=512;
+  const ctx=c.getContext('2d');
+
+  // Qalin o'rmon tuprog'i va maysa qatlami
+  ctx.fillStyle='#3f5e2c';
+  ctx.fillRect(0,0,512,512);
+
+  for(let i=0;i<4500;i++){
+    const x=Math.random()*512,y=Math.random()*512;
+    const r=Math.random();
+    ctx.fillStyle=r<.28?'#2d451e':r<.65?'#4d6e34':'#638242';
+    ctx.fillRect(x,y,2,3+Math.random()*3);
+  }
+
+  // O'rtada tuproqli, toshli va bargli tabiiy so'qmoq
+  const roadGrad=ctx.createLinearGradient(156,0,356,0);
+  roadGrad.addColorStop(0,'rgba(92,72,50,0)');
+  roadGrad.addColorStop(.18,'rgba(104,82,56,.78)');
+  roadGrad.addColorStop(.5,'rgba(118,93,64,.94)');
+  roadGrad.addColorStop(.82,'rgba(104,82,56,.78)');
+  roadGrad.addColorStop(1,'rgba(92,72,50,0)');
+  ctx.fillStyle=roadGrad;
+  ctx.fillRect(148,0,216,512);
+
+  // So'qmoqdagi mayda toshlar va quruq barglar
+  for(let i=0;i<1800;i++){
+    const x=166+Math.random()*180,y=Math.random()*512;
+    ctx.fillStyle=Math.random()>.5?'rgba(72,56,38,.42)':'rgba(155,130,96,.32)';
+    ctx.beginPath();
+    ctx.arc(x,y,1+Math.random()*2.5,0,Math.PI*2);
+    ctx.fill();
+  }
+  for(let i=0;i<220;i++){
+    const x=120+Math.random()*272,y=Math.random()*512;
+    ctx.fillStyle=Math.random()>.5?'#7d6338':'#4f6e32';
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(Math.random()*Math.PI);
+    ctx.fillRect(-3,-1.2,6,2.4);
+    ctx.restore();
+  }
+
+  const tex=new THREE.CanvasTexture(c);
+  tex.wrapS=THREE.RepeatWrapping;
+  tex.wrapT=THREE.RepeatWrapping;
+  tex.repeat.set(1,18);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createBarkTexture(){
+  const c=document.createElement('canvas');
+  c.width=256;c.height=512;
+  const ctx=c.getContext('2d');
+  ctx.fillStyle='#4a3322';
+  ctx.fillRect(0,0,256,512);
+
+  // Chuqur po'stloq yoriqlari va mox izlari
+  for(let i=0;i<420;i++){
+    const x=Math.random()*256;
+    const y=Math.random()*512;
+    const h=20+Math.random()*65;
+    const w=2+Math.random()*4;
+    ctx.fillStyle=Math.random()>.45?'#2e1e13':'#694b34';
+    ctx.fillRect(x,y,w,h);
+  }
+  for(let i=0;i<75;i++){
+    const x=Math.random()*256;
+    const y=80+Math.random()*380;
+    ctx.fillStyle='rgba(78,112,48,.34)';
+    ctx.beginPath();
+    ctx.ellipse(x,y,8+Math.random()*14,18+Math.random()*26,0,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  const tex=new THREE.CanvasTexture(c);
+  tex.wrapS=THREE.RepeatWrapping;
+  tex.wrapT=THREE.RepeatWrapping;
+  tex.repeat.set(2,3);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createLeafClusterTexture(){
+  const c=document.createElement('canvas');
+  c.width=256;c.height=256;
+  const ctx=c.getContext('2d');
+  ctx.clearRect(0,0,256,256);
+
+  // Shoxcha va ko'plab tabiiy barglar
+  ctx.strokeStyle='#493524';
+  ctx.lineWidth=6;
+  ctx.beginPath();
+  ctx.moveTo(128,244);
+  ctx.quadraticCurveTo(124,140,128,44);
+  ctx.moveTo(126,170);
+  ctx.quadraticCurveTo(82,135,56,105);
+  ctx.moveTo(128,145);
+  ctx.quadraticCurveTo(174,115,198,86);
+  ctx.stroke();
+
+  const leafPalette=['#2f5d24','#3d732d','#4d8736','#5e9940','#274d1e'];
+  for(let i=0;i<145;i++){
+    const angle=Math.random()*Math.PI*2;
+    const dist=Math.pow(Math.random(),.65)*95;
+    const lx=128+Math.cos(angle)*dist*.95;
+    const ly=126+Math.sin(angle)*dist*.95;
+    ctx.save();
+    ctx.translate(lx,ly);
+    ctx.rotate(angle+Math.PI/2+(Math.random()-.5)*.6);
+    ctx.fillStyle=leafPalette[i%leafPalette.length];
+    ctx.beginPath();
+    ctx.ellipse(0,0,7+Math.random()*5,15+Math.random()*7,0,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex=new THREE.CanvasTexture(c);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSkyDome(){
+  const c=document.createElement('canvas');
+  c.width=512;c.height=256;
+  const ctx=c.getContext('2d');
+  const grad=ctx.createLinearGradient(0,0,0,256);
+  grad.addColorStop(0,'#295d94');
+  grad.addColorStop(.52,'#75afd4');
+  grad.addColorStop(1,'#cfe5ef');
+  ctx.fillStyle=grad;
+  ctx.fillRect(0,0,512,256);
+
+  for(let i=0;i<22;i++){
+    const cx=Math.random()*512,cy=36+Math.random()*100,r=16+Math.random()*30;
+    const g=ctx.createRadialGradient(cx,cy,2,cx,cy,r);
+    g.addColorStop(0,'rgba(255,255,255,.72)');
+    g.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=g;
+    ctx.beginPath();
+    ctx.arc(cx,cy,r,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  const tex=new THREE.CanvasTexture(c);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  const dome=new THREE.Mesh(
+    new THREE.SphereGeometry(160,24,16),
+    new THREE.MeshBasicMaterial({map:tex,side:THREE.BackSide,fog:false})
+  );
+  scene.add(dome);
+}
+
+function addShadow(obj,cast=true,receive=true){
+  obj.traverse(n=>{
+    if(n.isMesh){
+      n.castShadow=cast;
+      n.receiveShadow=receive;
+    }
+  });
+}
+
+// Batafsil odam modeli (qahramon va raqiblar uchun)
+function makeDetailedHuman({
+  shirt='#4b5c3b',
+  vest='#5c442d',
+  pants='#4e593d',
+  skin='#dfa97c',
+  hair='#241b15',
+  boots='#3b2718',
+  isHero=false
+}){
+  const root=new THREE.Group();
+  const rig=new THREE.Group();
+  rig.rotation.y=Math.PI; // Yuzi -Z (oldinga) qaraydi
+  root.add(rig);
+
+  const pelvis=new THREE.Group();
+  pelvis.position.y=0.94;
+  rig.add(pelvis);
+
+  const hipMesh=new THREE.Mesh(new THREE.CylinderGeometry(.22,.2,.18,16),mat(pants,.86));
+  hipMesh.scale.set(1.15,1,.76);
+  pelvis.add(hipMesh);
+
+  const belt=new THREE.Mesh(new THREE.CylinderGeometry(.228,.228,.075,16),mat('#3b2616',.72));
+  belt.position.y=.08;
+  belt.scale.set(1.16,1,.78);
+  pelvis.add(belt);
+
+  const buckle=new THREE.Mesh(new THREE.BoxGeometry(.07,.06,.03),mat('#9e8348',.4,.6));
+  buckle.position.set(0,.08,.18);
+  pelvis.add(buckle);
+
+  const torso=new THREE.Group();
+  torso.position.y=.12;
+  pelvis.add(torso);
+
+  const chest=new THREE.Mesh(new THREE.CylinderGeometry(.27,.22,.54,18),mat(shirt,.82));
+  chest.position.y=.27;
+  chest.scale.set(1.18,1,.74);
+  torso.add(chest);
+
+  // Ko'krak usti nimcha / kurtka qatlami
+  const vestMesh=new THREE.Mesh(new THREE.CylinderGeometry(.28,.235,.48,16,1,false,-Math.PI*.72,Math.PI*1.44),mat(vest,.86));
+  vestMesh.position.set(0,.28,-.01);
+  vestMesh.scale.set(1.19,1,.76);
+  torso.add(vestMesh);
+
+  // Yoqa va bo'yin
+  const collar=new THREE.Mesh(new THREE.TorusGeometry(.11,.028,8,16),mat(shirt,.82));
+  collar.rotation.x=Math.PI/2;
+  collar.position.y=.54;
+  torso.add(collar);
+
+  const neck=new THREE.Mesh(new THREE.CylinderGeometry(.072,.086,.13,12),mat(skin,.74));
+  neck.position.y=.6;
+  torso.add(neck);
+
+  // Bosh va yuz detallari
+  const headGroup=new THREE.Group();
+  headGroup.position.y=.78;
+  torso.add(headGroup);
+
+  const cranium=new THREE.Mesh(new THREE.SphereGeometry(.175,20,18),mat(skin,.72));
+  cranium.scale.set(.92,1.08,.98);
+  headGroup.add(cranium);
+
+  const jaw=new THREE.Mesh(new THREE.SphereGeometry(.135,16,14),mat(skin,.74));
+  jaw.position.set(0,-.065,.025);
+  jaw.scale.set(.92,.88,.95);
+  headGroup.add(jaw);
+
+  const nose=new THREE.Mesh(new THREE.ConeGeometry(.024,.065,8),mat(skin,.72));
+  nose.rotation.x=Math.PI/2.3;
+  nose.position.set(0,-.005,.175);
+  headGroup.add(nose);
+
+  const mouth=new THREE.Mesh(new THREE.BoxGeometry(.055,.012,.015),mat('#7a4337',.75));
+  mouth.position.set(0,-.078,.155);
+  headGroup.add(mouth);
+
+  for(const sx of [-.058,.058]){
+    const eye=new THREE.Mesh(new THREE.SphereGeometry(.021,10,10),mat('#f3f5f7',.25));
+    eye.position.set(sx,.02,.152);
+    headGroup.add(eye);
+
+    const iris=new THREE.Mesh(new THREE.SphereGeometry(.012,10,10),mat('#3a291c',.2));
+    iris.position.set(sx,.02,.168);
+    headGroup.add(iris);
+
+    const brow=new THREE.Mesh(new THREE.BoxGeometry(.052,.015,.022),mat(hair,.85));
+    brow.position.set(sx,.052,.158);
+    brow.rotation.z=sx<0?-.07:.07;
+    headGroup.add(brow);
+
+    const ear=new THREE.Mesh(new THREE.SphereGeometry(.038,10,10),mat(skin,.75));
+    ear.scale.set(.45,1,.75);
+    ear.position.set(sx*2.78,-.005,0);
+    headGroup.add(ear);
+  }
+
+  // Tabiiy soch tutamlari
+  const hairTop=new THREE.Mesh(new THREE.SphereGeometry(.184,20,16,0,Math.PI*2,0,Math.PI*.64),mat(hair,.88));
+  hairTop.position.set(0,.02,-.015);
+  hairTop.scale.set(.95,1.06,1.02);
+  headGroup.add(hairTop);
+
+  for(let i=-2;i<=2;i++){
+    const tuft=new THREE.Mesh(new THREE.ConeGeometry(.045,.11,7),mat(hair,.88));
+    tuft.position.set(i*.055,.13,.11);
+    tuft.rotation.x=.65;
+    tuft.rotation.z=-i*.12;
+    headGroup.add(tuft);
+  }
+
+  // Qo'llar (yelka, tirsak, bilak, kaft)
+  function buildArm(side){
+    const shoulder=new THREE.Group();
+    shoulder.position.set(side*.33,.49,0);
+
+    const cap=new THREE.Mesh(new THREE.SphereGeometry(.078,12,12),mat(vest,.84));
+    shoulder.add(cap);
+
+    const upperArm=new THREE.Mesh(new THREE.CylinderGeometry(.064,.056,.26,12),mat(shirt,.82));
+    upperArm.position.y=-.14;
+    shoulder.add(upperArm);
+
+    const elbow=new THREE.Group();
+    elbow.position.y=-.28;
+    shoulder.add(elbow);
+
+    const foreArm=new THREE.Mesh(new THREE.CylinderGeometry(.054,.045,.25,12),mat(skin,.74));
+    foreArm.position.y=-.13;
+    elbow.add(foreArm);
+
+    const hand=new THREE.Mesh(new THREE.BoxGeometry(.078,.095,.055),mat(skin,.74));
+    hand.position.y=-.28;
+    elbow.add(hand);
+
+    torso.add(shoulder);
+    return {shoulder,elbow,hand};
+  }
+
+  const leftArm=buildArm(1);
+  const rightArm=buildArm(-1);
+
+  // Oyoqlar (son, tizza, boldir, etik)
+  function buildLeg(side){
+    const hip=new THREE.Group();
+    hip.position.set(side*.135,-.04,0);
+
+    const thigh=new THREE.Mesh(new THREE.CylinderGeometry(.092,.075,.38,14),mat(pants,.86));
+    thigh.position.y=-.2;
+    hip.add(thigh);
+
+    // Yon cho'ntak detali
+    const pocket=new THREE.Mesh(new THREE.BoxGeometry(.035,.13,.12),mat(pants,.88));
+    pocket.position.set(side*.08,-.23,0);
+    hip.add(pocket);
+
+    const knee=new THREE.Group();
+    knee.position.y=-.4;
+    hip.add(knee);
+
+    const shin=new THREE.Mesh(new THREE.CylinderGeometry(.072,.058,.36,14),mat(pants,.86));
+    shin.position.y=-.18;
+    knee.add(shin);
+
+    const boot=new THREE.Mesh(new THREE.BoxGeometry(.135,.15,.27),mat(boots,.76));
+    boot.position.set(0,-.41,.045);
+    knee.add(boot);
+
+    const sole=new THREE.Mesh(new THREE.BoxGeometry(.145,.04,.29),mat('#24170e',.9));
+    sole.position.set(0,-.48,.05);
+    knee.add(sole);
+
+    pelvis.add(hip);
+    return {hip,knee};
+  }
+
+  const leftLeg=buildLeg(1);
+  const rightLeg=buildLeg(-1);
+
+  let swordPivot=null;
+  if(isHero){
+    // Orqadagi charmdan sayohatchi ryukzagi va kamar tasmalari
+    const pack=new THREE.Group();
+    pack.position.set(0,.32,-.23);
+    const packBody=new THREE.Mesh(new THREE.BoxGeometry(.36,.44,.2),mat('#6b4426',.85));
+    const packFlap=new THREE.Mesh(new THREE.BoxGeometry(.38,.16,.22),mat('#59371d',.82));
+    packFlap.position.y=.15;
+    const strapL=new THREE.Mesh(new THREE.BoxGeometry(.055,.46,.28),mat('#4e3019',.8));
+    strapL.position.set(-.13,-.02,.04);
+    const strapR=strapL.clone();
+    strapR.position.x=.13;
+    pack.add(packBody,packFlap,strapL,strapR);
+    torso.add(pack);
+
+    // Po'lat qilich
+    swordPivot=new THREE.Group();
+    swordPivot.position.set(0,-.28,.03);
+    swordPivot.rotation.x=Math.PI/2.3;
+
+    const grip=new THREE.Mesh(new THREE.CylinderGeometry(.022,.024,.15,10),mat('#3b2314',.65));
+    const guard=new THREE.Mesh(new THREE.BoxGeometry(.22,.032,.055),mat('#9e8348',.35,.65));
+    guard.position.y=.085;
+    const blade=new THREE.Mesh(new THREE.BoxGeometry(.042,.74,.014),mat('#d8e2ea',.22,.88));
+    blade.position.y=.465;
+    swordPivot.add(grip,guard,blade);
+    rightArm.elbow.add(swordPivot);
+  }
+
+  root.userData={
+    pelvis,
+    torso,
+    head:headGroup,
+    leftArm:leftArm.shoulder,
+    rightArm:rightArm.shoulder,
+    leftElbow:leftArm.elbow,
+    rightElbow:rightArm.elbow,
+    leftLeg:leftLeg.hip,
+    rightLeg:rightLeg.hip,
+    leftKnee:leftLeg.knee,
+    rightKnee:rightLeg.knee,
+    sword:swordPivot
+  };
+  addShadow(root);
+  return root;
+}
+
+function makePlayer(){
+  player=makeDetailedHuman({
+    shirt:'#4c5e3b',
+    vest:'#5d452c',
+    pants:'#545e3f',
+    skin:'#e2ad80',
+    hair:'#231913',
+    boots:'#3d2818',
+    isHero:true
+  });
+  player.scale.setScalar(1.06);
+  player.position.set(0,0,3);
+  scene.add(player);
+}
+
+// Batafsil o'rmon daraxtlari (tanasi, shoxlari, barg klasterlari va ildizlari)
+function makeRealisticTree(x,z,scale,barkMat,leafMat,seed){
+  const g=new THREE.Group();
+  g.position.set(x,0,z);
+  g.scale.setScalar(scale);
+
+  const h=4.6+(seed%4)*.75;
+  const baseR=.36+(seed%3)*.08;
+
+  // Asosiy tana
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(baseR*.56,baseR*1.18,h,12),barkMat);
+  trunk.position.y=h/2;
+  trunk.rotation.z=(Math.sin(seed*3.1))*.03;
+  g.add(trunk);
+
+  // Yerga tutashgan ildizlar
+  for(let r=0;r<4;r++){
+    const ang=(r/4)*Math.PI*2+seed;
+    const rootMesh=new THREE.Mesh(new THREE.CylinderGeometry(baseR*.16,baseR*.34,1.1,7),barkMat);
+    rootMesh.position.set(Math.cos(ang)*baseR*.85,.35,Math.sin(ang)*baseR*.85);
+    rootMesh.rotation.z=-Math.cos(ang)*.55;
+    rootMesh.rotation.x=Math.sin(ang)*.55;
+    g.add(rootMesh);
+  }
+
+  // Asosiy shoxlar
+  const branchSpecs=[
+    {y:h*.62,a:.4,tilt:.58,len:1.7},
+    {y:h*.72,a:2.1,tilt:.52,len:1.55},
+    {y:h*.8,a:3.8,tilt:.48,len:1.45},
+    {y:h*.88,a:5.2,tilt:.42,len:1.25}
+  ];
+
+  for(const b of branchSpecs){
+    const bg=new THREE.Group();
+    bg.position.y=b.y;
+    bg.rotation.y=b.a;
+
+    const arm=new THREE.Mesh(new THREE.CylinderGeometry(baseR*.2,baseR*.36,b.len,8),barkMat);
+    arm.position.set(0,b.len*.42,b.len*.22);
+    arm.rotation.x=b.tilt;
+    bg.add(arm);
+
+    // Shox uchidagi barg to'plamlari (ko'rinadigan shoxlar bilan)
+    for(let k=0;k<3;k++){
+      const card=new THREE.Mesh(new THREE.PlaneGeometry(2.3,2.3),leafMat);
+      card.position.set((k-1)*.45,b.len*.78+k*.22,b.len*.42+(k-1)*.25);
+      card.rotation.set(-.35+k*.25,b.a+k*.8,k*.3);
+      bg.add(card);
+    }
+    g.add(bg);
+  }
+
+  // Yuqori shox-shabba toji (shoxlar ko'rinib turadigan darajada keng va qatlamli)
+  const topCluster=new THREE.Group();
+  topCluster.position.y=h*.95;
+  for(let i=0;i<7;i++){
+    const ang=(i/7)*Math.PI*2;
+    const card=new THREE.Mesh(new THREE.PlaneGeometry(2.6,2.6),leafMat);
+    card.position.set(Math.cos(ang)*.85,(i%3)*.42,Math.sin(ang)*.85);
+    card.rotation.set(-.3+(i%2)*.4,ang,.25);
+    topCluster.add(card);
+  }
+  const crownTop=new THREE.Mesh(new THREE.PlaneGeometry(2.8,2.8),leafMat);
+  crownTop.position.y=.95;
+  crownTop.rotation.x=-.45;
+  topCluster.add(crownTop);
+  g.add(topCluster);
+
+  addShadow(g,true,false);
+  scene.add(g);
+  foliageList.push(g);
+}
+
+// Qalin o'rmon maysasi, paporotnik va butalar
+function makeFernAndBush(x,z,leafMat,seed){
+  const g=new THREE.Group();
+  g.position.set(x,0,z);
+
+  const baseBush=new THREE.Mesh(new THREE.DodecahedronGeometry(.58,1),mat('#365e26',.9));
+  baseBush.position.y=.28;
+  baseBush.scale.set(1.25,.65,1.15);
+  g.add(baseBush);
+
+  // Paporotnik barglari
+  for(let i=0;i<6;i++){
+    const ang=(i/6)*Math.PI*2+seed;
+    const frond=new THREE.Mesh(new THREE.PlaneGeometry(1.05,1.05),leafMat);
+    frond.position.set(Math.cos(ang)*.28,.42,Math.sin(ang)*.28);
+    frond.rotation.x=-Math.PI/3.2;
+    frond.rotation.z=-ang;
+    g.add(frond);
+  }
+
+  addShadow(g,true,false);
+  scene.add(g);
+  foliageList.push(g);
+}
+
+function makeMossyRock(x,z,sx,sy,sz,seed){
+  const g=new THREE.Group();
+  g.position.set(x,0,z);
+
+  const rockMesh=new THREE.Mesh(new THREE.DodecahedronGeometry(.78,1),mat('#6d7276',.92));
+  rockMesh.position.y=sy*.42;
+  rockMesh.scale.set(sx,sy,sz);
+  rockMesh.rotation.set(Math.sin(seed)*.3,seed*1.4,Math.cos(seed)*.25);
+  g.add(rockMesh);
+
+  // Tosh ustidagi mox qatlami
+  const moss=new THREE.Mesh(new THREE.DodecahedronGeometry(.62,1),mat('#4e7532',.9));
+  moss.position.set(0,sy*.74,0);
+  moss.scale.set(sx*.92,sy*.34,sz*.92);
+  g.add(moss);
+
+  addShadow(g);
+  scene.add(g);
+  return g;
+}
+
+function build(){
+  scene=new THREE.Scene();
+  scene.background=new THREE.Color('#8bb8cf');
+  scene.fog=new THREE.FogExp2('#9dc4cf',0.012);
+
+  camera=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,.1,240);
+  camera.position.set(0,4.5,10.5);
+
+  renderer=new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.8));
+  renderer.setSize(innerWidth,innerHeight);
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  setupPointerControls();
+  root.appendChild(renderer.domElement);
+
+  createSkyDome();
+
+  // Tabiiy quyosh va o'rmon yorug'ligi
+  scene.add(new THREE.HemisphereLight('#d9eef8','#3f592c',1.35));
+  const sun=new THREE.DirectionalLight('#fff0cf',2.15);
+  sun.position.set(-16,26,14);
+  sun.castShadow=true;
+  sun.shadow.mapSize.set(1024,1024);
+  sun.shadow.camera.near=2;
+  sun.shadow.camera.far=145;
+  const bound=38;
+  sun.shadow.camera.left=-bound;
+  sun.shadow.camera.right=bound;
+  sun.shadow.camera.top=bound;
+  sun.shadow.camera.bottom=-bound;
+  sun.shadow.bias=-0.0005;
+  scene.add(sun);
+
+  const groundTex=createForestFloorTexture();
+  const barkTex=createBarkTexture();
+  const leafTex=createLeafClusterTexture();
+
+  const barkMat=new THREE.MeshStandardMaterial({map:barkTex,roughness:.92});
+  const leafMat=new THREE.MeshStandardMaterial({
+    map:leafTex,
+    alphaTest:.42,
+    side:THREE.DoubleSide,
+    roughness:.82
+  });
+
+  const ground=new THREE.Mesh(
+    new THREE.PlaneGeometry(36,132),
+    new THREE.MeshStandardMaterial({map:groundTex,roughness:.92})
+  );
+  ground.rotation.x=-Math.PI/2;
+  ground.position.set(0,0,-45);
+  ground.receiveShadow=true;
+  scene.add(ground);
+
+  // Qalin tabiiy o'rmon daraxtlari, paporotnik va butalar
+  let idx=1;
+  for(let z=12;z>-104;z-=6.8){
+    makeRealisticTree(-7.8-(idx%3)*1.6,z,.95+(idx%4)*.16,barkMat,leafMat,idx++);
+    makeRealisticTree(7.8+((idx+1)%3)*1.6,z-3.1,.95+((idx+2)%4)*.16,barkMat,leafMat,idx++);
+
+    makeFernAndBush(-5.6-(idx%2)*1.1,z+1.6,leafMat,idx++);
+    makeFernAndBush(5.7+((idx+1)%2)*1.1,z-1.2,leafMat,idx++);
+  }
+
+  // 5 ta tanga
+  for(let i=0;i<5;i++){
+    const z=-10-i*13;
+    const coinGroup=new THREE.Group();
+    coinGroup.position.set(Math.sin(i*1.8)*2.0,1.15,z);
+
+    const disc=new THREE.Mesh(
+      new THREE.CylinderGeometry(.35,.35,.08,24),
+      new THREE.MeshStandardMaterial({color:'#e8b535',roughness:.28,metalness:.72,emissive:'#6b4400',emissiveIntensity:.22})
+    );
+    disc.rotation.x=Math.PI/2;
+    disc.castShadow=true;
+
+    const rim=new THREE.Mesh(
+      new THREE.TorusGeometry(.31,.025,8,24),
+      new THREE.MeshStandardMaterial({color:'#ffe28a',roughness:.25,metalness:.8})
+    );
+    coinGroup.add(disc,rim);
+    scene.add(coinGroup);
+    coins.push(coinGroup);
+  }
+
+  // Moxli tabiiy tosh to'siqlar
+  for(let i=0;i<7;i++){
+    const z=-17-i*10;
+    const x=(i%2?2.35:-2.35);
+    const r=makeMossyRock(x,z,1.15,.82,1.0,i+1);
+    obstacles.push(r);
+  }
+
+  // Odam ko'rinishidagi raqiblar (yuzi o'yinchiga qarab turadi)
+  const enemyConfigs=[
+    {x:-3.1,z:-29,shirt:'#6c352d',vest:'#452822',pants:'#3b3532',hair:'#1d1714'},
+    {x:3.1,z:-51,shirt:'#5b4932',vest:'#3d3122',pants:'#33373b',hair:'#261c15'},
+    {x:-2.9,z:-73,shirt:'#433b52',vest:'#2c2738',pants:'#2b2e36',hair:'#1a181e'}
+  ];
+  enemyConfigs.forEach(cfg=>{
+    const e=makeDetailedHuman({
+      shirt:cfg.shirt,
+      vest:cfg.vest,
+      pants:cfg.pants,
+      skin:'#dba87d',
+      hair:cfg.hair,
+      boots:'#2f2015',
+      isHero:false
+    });
+    e.position.set(cfg.x,0,cfg.z);
+    e.rotation.y=Math.PI;
+    e.userData.hp=2;
+    scene.add(e);
+    enemies.push(e);
+  });
+
+  // Uzoq fon tepaliklari
+  for(let i=0;i<9;i++){
+    const h=8+Math.random()*6;
+    const hill=new THREE.Mesh(
+      new THREE.ConeGeometry(12,h,12),
+      mat(i%2?'#4f7359':'#5a7f63',.95)
+    );
+    hill.position.set((i-4)*11,h/2-1.2,-108-Math.random()*10);
+    hill.scale.set(1.5,1,.9);
+    scene.add(hill);
+  }
+
+  // Qadimiy tosh darvoza
+  const arch=new THREE.Group();
+  const stoneMat=mat('#767b7e',.92);
+  const p1=new THREE.Mesh(new THREE.BoxGeometry(1.15,5.2,1.15),stoneMat);
+  p1.position.set(-2.4,2.6,-91);
+  const p2=new THREE.Mesh(new THREE.BoxGeometry(1.15,5.2,1.15),stoneMat);
+  p2.position.set(2.4,2.6,-91);
+  const lintel=new THREE.Mesh(new THREE.BoxGeometry(6.15,1.05,1.25),stoneMat);
+  lintel.position.set(0,5.3,-91);
+  const portal=new THREE.Mesh(
+    new THREE.PlaneGeometry(3.65,4.7),
+    new THREE.MeshStandardMaterial({color:'#48c9b0',emissive:'#1d7874',emissiveIntensity:.42,transparent:true,opacity:.48,side:THREE.DoubleSide})
+  );
+  portal.position.set(0,2.4,-91);
+  arch.add(p1,p2,lintel,portal);
+  addShadow(arch);
+  scene.add(arch);
+  gate=arch;
+
+  makePlayer();
+  clock=new THREE.Clock();
+  window.addEventListener('resize',resize);
+  animate();
+}
+
+function resize(){
+  if(!camera)return;
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+}
+
+function show(msg){
+  el('message').textContent=msg;
+  el('message').style.display='block';
+  clearTimeout(show.t);
+  show.t=setTimeout(()=>el('message').style.display='none',2400);
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  if(!renderer)return;
+  const dt=Math.min(clock.getDelta(),.04);
+  if(started&&!won)update(dt);
+  renderer.render(scene,camera);
+}
+
+function animateHuman(rig,t,moving,airborne,swing){
+  const u=rig.userData;
+  const freq=moving?10.5:2.1;
+  const amp=moving?.64:.035;
+
+  const legL=Math.sin(t*freq)*amp;
+  const legR=Math.sin(t*freq+Math.PI)*amp;
+
+  u.leftLeg.rotation.x=airborne?.45:legL;
+  u.rightLeg.rotation.x=airborne?-.35:legR;
+
+  // Tizzalarning tabiiy bukilishi
+  u.leftKnee.rotation.x=airborne?.55:Math.max(0,-legL)*.85;
+  u.rightKnee.rotation.x=airborne?.45:Math.max(0,-legR)*.85;
+
+  u.leftArm.rotation.x=airborne?.48:legR*.72;
+  u.leftElbow.rotation.x=moving?.35:.08;
+
+  if(swing>0){
+    u.rightArm.rotation.x=1.45*Math.sin(swing*Math.PI);
+    u.rightElbow.rotation.x=.2;
+  }else{
+    u.rightArm.rotation.x=airborne?.42:legL*.68;
+    u.rightElbow.rotation.x=moving?.35:.08;
+  }
+
+  u.pelvis.position.y=.94+(moving?Math.abs(Math.sin(t*freq))*.045:Math.sin(t*2)*.012);
+  u.torso.rotation.z=moving?Math.sin(t*freq)*.035:0;
+  u.head.rotation.y=Math.sin(t*1.4)*.07;
+}
+
+function update(dt){
+  attackCooldown=Math.max(0,attackCooldown-dt);
+  attackAnim=Math.max(0,attackAnim-dt*2.4);
+
+  const movingInput=Math.min(1,Math.hypot(moveX,moveY));
+  const speed=movingInput>.72?9:6;
+
+  player.position.x+=moveX*speed*dt;
+  player.position.z+=moveY*speed*dt;
+  player.position.x=THREE.MathUtils.clamp(player.position.x,-6.6,6.6);
+
+  if(keys.jump&&onGround){
+    vy=9;
+    onGround=false;
+  }
+  keys.jump=false;
+
+  vy-=22*dt;
+  player.position.y+=vy*dt;
+  if(player.position.y<=0){
+    player.position.y=0;
+    vy=0;
+    onGround=true;
+  }
+
+  const moving=movingInput>.08;
+  const targetYaw=moveX>0.08?-.22:moveX<-0.08?.22:0;
+  player.rotation.y=THREE.MathUtils.lerp(player.rotation.y,targetYaw,dt*10);
+
+  if(keys.attack&&attackCooldown<=0){
+    attackCooldown=.55;
+    attackAnim=1;
+    const hit=enemies.find(e=>e.visible&&player.position.distanceTo(e.position)<2.4);
+    if(hit){
+      hit.userData.hp--;
+      hit.position.x+=player.position.x<hit.position.x?1.1:-1.1;
+      show(hit.userData.hp<=0?'Raqib mag‘lub etildi! ⚔️':'Zarba tegdi! Yana hujum qiling!');
+      if(hit.userData.hp<=0)hit.visible=false;
+    }else{
+      show('Hujum! Raqibga yaqinlashing.');
+    }
+  }
+  keys.attack=false;
+
+  const t=clock.elapsedTime;
+  animateHuman(player,t,moving,!onGround,attackAnim);
+
+  // Shabbada barglarning yengil tebranishi
+  for(let i=0;i<foliageList.length;i++){
+    foliageList[i].rotation.z=Math.sin(t*1.3+i)*.015;
+  }
+
+  player.position.z-=speed*.72*dt;
+
+  for(const c of coins){
+    c.rotation.y=t*2.2;
+    if(c.visible&&player.position.distanceTo(c.position)<1.25){
+      c.visible=false;
+      coinCount++;
+      el('coins').textContent=coinCount;
+      show('Ajoyib! Tanga topdingiz 🪙');
+    }
+  }
+
+  for(const e of enemies){
+    if(e.visible){
+      animateHuman(e,t*.85+e.position.z,false,false,0);
+      e.rotation.y=Math.PI+Math.sin(t*1.5+e.position.z)*.2;
+      if(Math.abs(player.position.z-e.position.z)<1.05&&Math.abs(player.position.x-e.position.x)<1.05&&player.position.y<.8){
+        player.position.z+=1.2;
+        show('Raqib to‘qnashdi! Qilich bilan hujum qiling!');
+      }
+    }
+  }
+
+  for(const o of obstacles){
+    if(Math.abs(player.position.z-o.position.z)<1.05&&Math.abs(player.position.x-o.position.x)<1.05&&player.position.y<.9){
+      player.position.z=o.position.z+1.2;
+      show('Tosh to‘siq! Sakrab yoki yonidan o‘ting.');
+    }
+  }
+
+  const camDist=8.6;
+  const desiredX=player.position.x+Math.sin(cameraYaw)*camDist;
+  const desiredZ=player.position.z+Math.cos(cameraYaw)*camDist;
+  camera.position.x=THREE.MathUtils.lerp(camera.position.x,desiredX,dt*5);
+  camera.position.z=THREE.MathUtils.lerp(camera.position.z,desiredZ,dt*5);
+  camera.position.y=player.position.y+4.0+cameraPitch*4;
+  camera.lookAt(player.position.x,1.25,player.position.z-1.2);
+
+  el('progress').textContent=Math.max(0,Math.min(100,Math.floor((3-player.position.z)/94*100)))+'%';
+
+  if(player.position.z<-89){
+    if(coinCount>=5){
+      won=true;
+      show('G‘ALABA! 1-bosqich tugadi! 🎉');
+      el('progress').textContent='100%';
+      setTimeout(()=>{
+        el('start').style.display='flex';
+        el('start').querySelector('h1').textContent='G‘ALABA!';
+        el('start').querySelector('p').textContent='Siz Sirli o‘rmonni muvaffaqiyatli bosib o‘tdingiz!';
+        el('play').textContent='QAYTA O‘YNASH ↻';
+      },900);
+    }else{
+      player.position.z=-86;
+      show('Darvoza ochilishi uchun 5 ta tangani yig‘ing!');
+    }
+  }
+}
+
+const gestureHint=el('gestureHint');
+let hintTimer;
+function flashHint(msg){
+  gestureHint.textContent=msg;
+  clearTimeout(hintTimer);
+  hintTimer=setTimeout(()=>gestureHint.textContent='CHAP TOMON: yurish · O‘NG TOMON: kamerani burish · O‘NGGA yuqoriga surish: sakrash · ikki marta bosish: hujum',2600);
+}
+
+function setupPointerControls(){
+  renderer.domElement.style.touchAction='none';
+  renderer.domElement.addEventListener('pointerdown',e=>{
+    if(!started)return;
+    e.preventDefault();
+    renderer.domElement.setPointerCapture(e.pointerId);
+    const left=e.clientX<innerWidth*.48;
+    activePointers.set(e.pointerId,{left,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY});
+    if(!left){
+      const now=Date.now();
+      if(now-lastTap<330){
+        keys.attack=true;
+        flashHint('⚔️ Hujum!');
+      }
+      lastTap=now;
+    }
+  });
+
+  renderer.domElement.addEventListener('pointermove',e=>{
+    const p=activePointers.get(e.pointerId);
+    if(!p)return;
+    e.preventDefault();
+    const dx=e.clientX-p.startX,dy=e.clientY-p.startY;
+    if(p.left){
+      moveX=THREE.MathUtils.clamp(dx/58,-1,1);
+      moveY=THREE.MathUtils.clamp(dy/58,-1,1);
+      keys.run=Math.hypot(moveX,moveY)>.78;
+    }else{
+      cameraYaw-=(e.clientX-p.lastX)*.006;
+      cameraPitch=THREE.MathUtils.clamp(cameraPitch+(e.clientY-p.lastY)*.003,-.15,.8);
+      if(dy<-65){
+        keys.jump=true;
+        flashHint('⬆️ Sakrash!');
+        p.startY=e.clientY;
+      }
+    }
+    p.lastX=e.clientX;
+    p.lastY=e.clientY;
+  });
+
+  function endPointer(e){
+    const p=activePointers.get(e.pointerId);
+    if(!p)return;
+    activePointers.delete(e.pointerId);
+    if(p.left){
+      moveX=0;
+      moveY=0;
+      keys.run=false;
+    }
+  }
+  renderer.domElement.addEventListener('pointerup',endPointer);
+  renderer.domElement.addEventListener('pointercancel',endPointer);
+}
+
+window.addEventListener('keydown',e=>{
+  if(['ArrowLeft','ArrowRight',' ','ArrowUp'].includes(e.key))e.preventDefault();
+  if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a')moveX=-1;
+  if(e.key==='ArrowRight'||e.key.toLowerCase()==='d')moveX=1;
+  if(e.key.toLowerCase()==='shift')keys.run=true;
+  if(e.key===' '||e.key==='ArrowUp'||e.key.toLowerCase()==='w')keys.jump=true;
+  if(e.key.toLowerCase()==='f'||e.key==='Enter')keys.attack=true;
+});
+window.addEventListener('keyup',e=>{
+  if((e.key==='ArrowLeft'||e.key.toLowerCase()==='a')&&moveX<0)moveX=0;
+  if((e.key==='ArrowRight'||e.key.toLowerCase()==='d')&&moveX>0)moveX=0;
+  if(e.key.toLowerCase()==='shift')keys.run=false;
+});
+
+el('play').addEventListener('click',()=>{
+  if(!scene)build();
+  if(won){location.reload();return}
+  started=true;
+  el('start').style.display='none';
+  flashHint('Chap tomonni surib yuring. O‘ng tomonni surib kamerani boshqaring.');
+  show('5 ta tangani yig‘ing va darvozaga boring!');
+});
+})();
+</script>
+</body>
+</html>
